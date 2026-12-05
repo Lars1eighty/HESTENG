@@ -1,13 +1,13 @@
 /**
- * HESTENG Legacy – aktiv udelukkelsesliste.
- * Læser fanen "Udelukkede" og fjerner udelukkede spillere fra
- * Players, Tilmelding og Øvrige spillere. Historiske kampe og ELO-data
- * ændres ikke.
+ * HESTENG Legacy: eksisterende regler for udelukkede spillere og top 10.
  *
- * Integration: Kald hestengFjernUdelukkedeFraLister_() som SIDSTE
- * linje i både syncPlayersFromLiveAktiv() og syncTilmeldingsLister().
- * På andre opdateringsveje, der genopbygger Players, skal oprydningen
- * også kaldes efter de nye data er skrevet.
+ * Integration i aktivt Apps Script:
+ *   syncTilmeldingsLister();
+ *   hestengHaandhaevKlublister_();
+ *   copyLiveToAktiv();
+ *
+ * Dette er IKKE en ændring af DC_Matches eller historiske ELO-resultater.
+ * GitHub-ændringer synkroniseres ikke automatisk til Apps Script.
  */
 function hestengUdelukketNoegle_(name) {
   return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -17,82 +17,128 @@ function hestengHentUdelukkede_(ss) {
   const sheet = ss.getSheetByName('Udelukkede');
   if (!sheet) throw new Error('Fanen Udelukkede mangler. Ingen lister ændret.');
   if (sheet.getLastRow() < 2) return new Set();
-  return new Set(
-    sheet.getRange(2, 1, sheet.getLastRow() - 1, 1)
-      .getValues()
-      .map(row => hestengUdelukketNoegle_(row[0]))
-      .filter(Boolean)
-  );
+  return new Set(sheet.getRange(2, 1, sheet.getLastRow() - 1, 1)
+    .getValues().map(row => hestengUdelukketNoegle_(row[0])).filter(Boolean));
+}
+
+function hestengLaesListe_(sheet, cols) {
+  const n = Math.max(0, sheet.getLastRow() - 1);
+  return n ? sheet.getRange(2, 1, n, cols).getValues() : [];
 }
 
 /**
- * Kan kaldes efter hver synkronisering og fra Apps Script-menuen.
- * Kun de præcise navne i Udelukkede fjernes. Ingen fuzzy matching;
- * "Rikke Westergaard" påvirker fx ikke "Rikke Vestergaard".
+ * Ren beregning: udeluk kun navne fra fanen Udelukkede.
+ * Top 10 af de resterende Players er altid på Tilmelding.
+ * Øvrige spillere forbliver i deres nuværende kategori.
  */
-function hestengFjernUdelukkedeFraLister_() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const blocked = hestengHentUdelukkede_(ss);
-  const result = {};
-  const tabs = [
-    {name:'Players', col:1},
-    {name:'Tilmelding', col:2},
-    {name:'Øvrige spillere', col:2}
-  ];
-  const sheets = tabs.map(entry => ss.getSheetByName(entry.name));
-  tabs.forEach((entry,i) => {
-    if (!sheets[i]) throw new Error('Mangler fanen: ' + entry.name);
+function hestengBeregnKlublister_(players, tilmelding, oevrige, blocked) {
+  const key = hestengUdelukketNoegle_;
+  const eligible = players.filter(row => key(row[0]) && !blocked.has(key(row[0])));
+  const seen = new Set();
+  eligible.forEach(row => {
+    const k = key(row[0]);
+    if (seen.has(k)) throw new Error('Dublet i Players: ' + row[0]);
+    seen.add(k);
   });
-  for (let tabIndex=0; tabIndex<tabs.length; tabIndex++) {
-    const entry=tabs[tabIndex], sheet=sheets[tabIndex];
-    const last = sheet.getLastRow();
-    let removed = 0;
-    if (last > 1 && blocked.size) {
-      if (entry.name === 'Tilmelding') {
-        // Slet ikke hele rækker her: E:F indeholder andre tællere/statusfelter.
-        // Ryd kun A:C og behold afkrydsningerne på de tilbageværende navne.
-        const range = sheet.getRange(2, 1, last - 1, 3);
-        const data = range.getValues();
-        const keep = data.filter(row =>
-          !blocked.has(hestengUdelukketNoegle_(row[1])));
-        removed = data.length - keep.length;
-        if (removed) {
-          range.clearContent();
-          if (keep.length) sheet.getRange(2, 1, keep.length, 3).setValues(keep);
-        }
-      } else {
-        const names = sheet.getRange(2, entry.col, last - 1, 1).getValues();
-        for (let i = names.length - 1; i >= 0; i--) {
-          if (blocked.has(hestengUdelukketNoegle_(names[i][0]))) {
-            sheet.deleteRow(i + 2);
-            removed++;
-          }
-        }
-      }
+  const top10 = new Set(eligible.slice()
+    .filter(row => Number.isFinite(Number(row[1])))
+    .sort((a, b) => Number(b[1]) - Number(a[1]))
+    .slice(0, 10).map(row => key(row[0])));
+
+  const active = new Map();
+  const other = new Map();
+  tilmelding.forEach(row => {
+    const k = key(row[1]);
+    if (k && !blocked.has(k)) active.set(k, row.slice(0, 3));
+  });
+  oevrige.forEach(row => {
+    const k = key(row[1]);
+    if (k && !blocked.has(k)) other.set(k, row.slice(0, 3));
+  });
+
+  const newActive = [];
+  const newOther = [];
+  const included = new Set();
+  let movedTop10 = 0;
+  eligible.forEach(player => {
+    const k = key(player[0]);
+    const oldActive = active.get(k);
+    const oldOther = other.get(k);
+    const checked = Boolean((oldActive && oldActive[0] === true) ||
+                            (oldOther && oldOther[0] === true));
+    const row = [checked, player[0], Number(player[1]) || 0];
+    if (active.has(k) || top10.has(k)) {
+      newActive.push(row);
+      if (!active.has(k) && top10.has(k)) movedTop10++;
+    } else {
+      newOther.push(row);
     }
-    result[entry.name] = removed;
-  }
-  Logger.log('Udelukkede ryddet: ' + JSON.stringify(result));
-  return result;
+    included.add(k);
+  });
+
+  // Bevar eventuelle ikke-udelukkede navne, som endnu ikke er i Players.
+  active.forEach((row, k) => { if (!included.has(k)) newActive.push(row); });
+  other.forEach((row, k) => {
+    if (!included.has(k) && !active.has(k)) newOther.push(row);
+  });
+
+  newActive.sort((a, b) => Number(b[2]) - Number(a[2]));
+  newOther.sort((a, b) => Number(b[2]) - Number(a[2]));
+  return { players: eligible, tilmelding: newActive, oevrige: newOther,
+           movedTop10: movedTop10, top10: top10 };
 }
 
-/** Manuel kontrol i Apps Script. Skriver ikke i arkene. */
+/** Skriv kun A:D/A:C. Bevar afkrydsningsvalidering, formatering og øvrige kolonner. */
+function hestengSkrivListeHvisAendret_(sheet, oldRows, newRows, cols) {
+  const before = oldRows.filter(row => row.some(cell => cell !== '' && cell != null));
+  if (JSON.stringify(before) === JSON.stringify(newRows)) return false;
+  if (oldRows.length) sheet.getRange(2, 1, oldRows.length, cols).clearContent();
+  if (newRows.length) sheet.getRange(2, 1, newRows.length, cols).setValues(newRows);
+  return true;
+}
+
+function hestengHaandhaevKlublister_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const blocked = hestengHentUdelukkede_(ss);
+  const p = ss.getSheetByName('Players');
+  const t = ss.getSheetByName('Tilmelding');
+  const o = ss.getSheetByName('Øvrige spillere');
+  if (!p || !t || !o) throw new Error('Mangler Players, Tilmelding eller Øvrige spillere.');
+
+  // Læs og beregn alt før nogen skrivning.
+  const beforeP = hestengLaesListe_(p, 4);
+  const beforeT = hestengLaesListe_(t, 3);
+  const beforeO = hestengLaesListe_(o, 3);
+  const after = hestengBeregnKlublister_(beforeP, beforeT, beforeO, blocked);
+
+  const changes = {
+    removedPlayers: beforeP.filter(row => blocked.has(hestengUdelukketNoegle_(row[0]))).length,
+    removedTilmelding: beforeT.filter(row => blocked.has(hestengUdelukketNoegle_(row[1]))).length,
+    removedOevrige: beforeO.filter(row => blocked.has(hestengUdelukketNoegle_(row[1]))).length,
+    movedTop10: after.movedTop10
+  };
+  changes.playersWritten = hestengSkrivListeHvisAendret_(p, beforeP, after.players, 4);
+  changes.tilmeldingWritten = hestengSkrivListeHvisAendret_(t, beforeT, after.tilmelding, 3);
+  changes.oevrigeWritten = hestengSkrivListeHvisAendret_(o, beforeO, after.oevrige, 3);
+  Logger.log('HESTENG klublister: ' + JSON.stringify(changes));
+  return changes;
+}
+
+// Behold de eksisterende navne fra tidligere kladde og manuel oprydning.
+function hestengFjernUdelukkedeFraLister_() { return hestengHaandhaevKlublister_(); }
+function hestengRydUdelukkede() { return hestengHaandhaevKlublister_(); }
+
+/** Skriver ikke i arkene. */
 function hestengTestUdelukkede() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const blocked = hestengHentUdelukkede_(ss);
-  Logger.log('Udelukkede (' + blocked.size + '): ' + [...blocked].join(', '));
-  for (const [tab,col] of [['Players',1],['Tilmelding',2],['Øvrige spillere',2]]) {
-    const sheet = ss.getSheetByName(tab);
-    if (!sheet) throw new Error('Mangler fanen: ' + tab);
-    const names = sheet.getLastRow() > 1 ? sheet
-      .getRange(2,col,sheet.getLastRow()-1,1).getValues() : [];
-    Logger.log(tab + ' – udelukkede fundet: ' + names
-      .filter(row=>blocked.has(hestengUdelukketNoegle_(row[0])))
-      .map(row=>String(row[0])).join(', '));
-  }
-}
-
-/** Manuel oprydning, hvis en anden funktion har genoprettet spillere. */
-function hestengRydUdelukkede() {
-  return hestengFjernUdelukkedeFraLister_();
+  const p = ss.getSheetByName('Players');
+  const t = ss.getSheetByName('Tilmelding');
+  const o = ss.getSheetByName('Øvrige spillere');
+  if (!p || !t || !o) throw new Error('Mangler klublisteark.');
+  const result = hestengBeregnKlublister_(
+    hestengLaesListe_(p, 4), hestengLaesListe_(t, 3),
+    hestengLaesListe_(o, 3), blocked);
+  Logger.log('Top 10 flyttes til Tilmelding: ' + result.movedTop10);
+  return { top10ToTilmelding: result.movedTop10, exclusions: blocked.size };
 }
