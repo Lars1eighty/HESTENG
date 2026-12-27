@@ -10,6 +10,14 @@ import {
 const STORE_DIR = path.join(process.cwd(), ".hesteng-shared");
 const STORE_FILE = path.join(STORE_DIR, "shared-club-data.json");
 
+let writeQueue: Promise<unknown> = Promise.resolve();
+
+function serializeWrite<T>(operation: () => Promise<T>): Promise<T> {
+  const result = writeQueue.then(operation, operation);
+  writeQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
 async function ensureStoreDir() {
   await fs.mkdir(STORE_DIR, { recursive: true });
 }
@@ -39,10 +47,12 @@ async function writeSharedClubDataState(input: Partial<SharedClubDataState>): Pr
 }
 
 export async function replaceSharedClubDataState(input: Partial<SharedClubDataState>): Promise<SharedClubDataState> {
-  return writeSharedClubDataState(input);
+  return serializeWrite(() => writeSharedClubDataState(input));
 }
 
 export async function mergeSharedClubDataState(input: Partial<SharedClubDataState>): Promise<SharedClubDataState> {
-  const current = await readSharedClubDataState();
-  return writeSharedClubDataState(mergeSharedClubData(current, input));
+  return serializeWrite(async () => {
+    const current = await readSharedClubDataState();
+    return writeSharedClubDataState(mergeSharedClubData(current, input));
+  });
 }
