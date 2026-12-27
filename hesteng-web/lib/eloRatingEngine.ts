@@ -4,8 +4,8 @@ import { playerEloSeed, type PlayerEloSeedEntry } from "@/data/playerEloSeed";
 import { getCurrentClubId } from "@/lib/currentClub";
 import { normalizeName } from "@/lib/playerIdentity";
 
-export const DEFAULT_ELO = 1200;
-export const ELO_K_FACTOR = 24;
+import { DEFAULT_ELO, ELO_K_FACTOR } from "@/lib/eloConstants";
+export { DEFAULT_ELO, ELO_K_FACTOR } from "@/lib/eloConstants";
 
 export type PlayerEloRating = {
   clubId?: string;
