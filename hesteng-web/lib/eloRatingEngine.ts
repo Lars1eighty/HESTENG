@@ -37,6 +37,25 @@ const RATINGS_STORAGE_KEY = "hesteng.eloRatings";
 const EVENTS_STORAGE_KEY = "hesteng.eloEvents";
 const SHARED_CLUB_DATA_API = "/api/shared-club-data";
 
+const PENDING_ELO_KEY = "hesteng.pendingEloEvents.v1";
+function pendingKey(event: EloRatingEvent) {
+  return JSON.stringify([event.clubId ?? DEMO_CLUB_ID, event.matchId]);
+}
+export function getPendingEloEvents() {
+  return readStorageArray<EloRatingEvent>(PENDING_ELO_KEY);
+}
+function queueEloEvent(event: EloRatingEvent) {
+  writeStorageArray(PENDING_ELO_KEY, [...getPendingEloEvents().filter(e => pendingKey(e) !== pendingKey(event)), event]);
+}
+export function confirmPendingEloEvents(events: EloRatingEvent[]) {
+  const confirmed = new Map(events.map(e => [pendingKey(e), e]));
+  writeStorageArray(PENDING_ELO_KEY, getPendingEloEvents().filter(e => {
+    const saved = confirmed.get(pendingKey(e));
+    return !saved || saved.winner !== e.winner || saved.player1 !== e.player1 || saved.player2 !== e.player2;
+  }));
+}
+
+
 function canUseStorage() {
   return typeof window !== "undefined" && !!window.localStorage;
 }
@@ -217,6 +236,7 @@ export function applyEloForCompletedMatch(match: CompletedMatch): EloRatingEvent
     createdAt,
   };
 
+  queueEloEvent(event);
   const withoutPlayers = allRatings.filter((rating) => (
     (rating.clubId ?? DEMO_CLUB_ID) !== clubId ||
     (!samePlayer(rating.player, player1) && !samePlayer(rating.player, player2))
