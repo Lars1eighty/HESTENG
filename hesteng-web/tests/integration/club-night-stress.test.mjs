@@ -185,7 +185,7 @@ test(`31-player club night on ${boardCount} boards: 65 results, offline recovery
     assert.equal(ranked.eloRatings.reduce((sum,r)=>sum+r.elo,0),31*1200);
     assert.equal(stats.lostMatchResponses,1);assert.equal(stats.lostEloResponses,1);
     console.log("HC-01.7",JSON.stringify({...stats,boardCount,players:players.length,matches:results.length,slots:slots.length,eloEvents:ranked.eloEvents.length,eloTotal:31*1200}));
-    if (boardCount === 4) {
+    if (boardCount === 4 || boardCount === 12) {
       // A fresh night with one independent browser storage and module cache per board.
       const clients = new AsyncLocalStorage();
       const originalWindow = globalThis.window;
@@ -233,18 +233,18 @@ test(`31-player club night on ${boardCount} boards: 65 results, offline recovery
       });
       const ids = new Set(wave.map(m=>m.id));
       const interim = await eloStore.readSharedClubDataState();
-      assert.equal(interim.eloEvents.filter(e=>ids.has(e.matchId)).length,3);
+      assert.equal(interim.eloEvents.filter(e=>ids.has(e.matchId)).length,boardCount-1);
       assert.ok(!interim.eloEvents.some(e=>e.matchId===tablets[0].match.id));
       tablets[0].offline = false;
       await eachTablet(t=>t.store.flushPendingCompletedMatches());
       const snapshot = await nightStore.readSharedClubNightState();
-      assert.equal(snapshot.completedMatches.filter(m=>ids.has(m.id)).length,4);
+      assert.equal(snapshot.completedMatches.filter(m=>ids.has(m.id)).length,boardCount);
       await eachTablet(async t=>{
         t.store.replaceCompletedMatchesFromSharedState(snapshot.completedMatches);
         await t.sync();
       });
       const finalState = await eloStore.readSharedClubDataState();
-      assert.equal(finalState.eloEvents.length,69);
+      assert.equal(finalState.eloEvents.length,65+boardCount);
       for(const m of wave) {
         const events = finalState.eloEvents.filter(e=>e.matchId===m.id);
         assert.equal(events.length,1);
@@ -254,12 +254,12 @@ test(`31-player club night on ${boardCount} boards: 65 results, offline recovery
         await t.sync();
         assert.equal(t.store.hasPendingCompletedMatches(),false);
         assert.equal(t.ratings.getPendingEloEvents().length,0);
-        assert.equal(t.ratings.getEloEvents().length,69);
+        assert.equal(t.ratings.getEloEvents().length,65+boardCount);
         const ratings = t.ratings.getEloRatings(clubId);
         assert.equal(ratings.length,31);
         for(const r of finalState.eloRatings) assert.equal(ratings.find(x=>x.player===r.player)?.elo,r.elo);
       });
-      console.log("Four isolated scoring clients converged after one offline finish");
+      console.log(boardCount,"isolated scoring clients converged after one offline finish");
     }
   } finally {globalThis.fetch=originalFetch;process.chdir(cwd);delete globalThis.window;await rm(temp,{recursive:true,force:true});}
 });
