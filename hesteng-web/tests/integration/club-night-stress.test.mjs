@@ -8,7 +8,8 @@ import { pathToFileURL } from "node:url";
 
 const root = new URL("../../", import.meta.url);
 
-test("31-player club night: real scoring functions, 65 results, offline recovery and audited ELO", async () => {
+for (const boardCount of [1, 4, 8, 12, 16]) {
+test(`31-player club night on ${boardCount} boards: 65 results, offline recovery and audited ELO`, async () => {
   const cwd = process.cwd();
   const temp = await mkdtemp(join(tmpdir(),"hesteng-club-night-"));
   const compiled = new Map();
@@ -54,9 +55,9 @@ test("31-player club night: real scoring functions, 65 results, offline recovery
     const players=Array.from({length:31},(_,i)=>"Testspiller "+String(i+1).padStart(2,"0"));
     let offset=0;
     const pools=[6,5,5,5,5,5].map((size,i)=>({name:"P"+(i+1),players:players.slice(offset,offset+=size)}));
-    const fixtures=scheduler.createClubNightMatches(pools,12,nightId,clubId,5,[]);
+    const fixtures=scheduler.createClubNightMatches(pools,boardCount,nightId,clubId,5,[]);
     assert.equal(fixtures.length,65);
-    const night={id:nightId,clubId,name:"Simuleret klubaften",date:"2026-01-01",status:"active",selectedPlayers:players,pools,matches:fixtures,boardCount:12,handicapBoards:[],createdAt:"2026-01-01T18:05:00Z"};
+    const night={id:nightId,clubId,name:"Simuleret klubaften",date:"2026-01-01",status:"active",selectedPlayers:players,pools,matches:fixtures,boardCount,handicapBoards:[],createdAt:"2026-01-01T18:05:00Z"};
     await nightStore.writeSharedClubNightState({clubNights:[night],currentClubNightId:nightId,completedMatches:[]});
     const gamesPerPlayer=new Map(players.map(p=>[p,0]));
     for(const f of fixtures){for(const p of [f.player1,f.player2])gamesPerPlayer.set(p,gamesPerPlayer.get(p)+1);}
@@ -127,7 +128,7 @@ test("31-player club night: real scoring functions, 65 results, offline recovery
     for(const slot of slots){
       const wave=fixtures.filter(f=>f.scheduleSlot===slot);
       const boardSet=new Set(), playerSet=new Set();
-      for(const f of wave){assert.ok(!boardSet.has(f.board));boardSet.add(f.board);for(const p of [f.player1,f.player2]){assert.ok(!playerSet.has(p));playerSet.add(p)}}
+      for(const f of wave){assert.ok(Number.isInteger(f.board) && f.board>=1 && f.board<=boardCount);assert.ok(!boardSet.has(f.board));boardSet.add(f.board);for(const p of [f.player1,f.player2]){assert.ok(!playerSet.has(p));playerSet.add(p)}}
       stats.peakBoards=Math.max(stats.peakBoards,wave.length);
       offline=slot===2||slot===3;
       for(const f of wave){
@@ -158,6 +159,9 @@ test("31-player club night: real scoring functions, 65 results, offline recovery
       await sync();
     }
     const persisted=await nightStore.readSharedClubNightState();
+    assert.equal(persisted.clubNights[0].boardCount,boardCount);
+    assert.ok(stats.peakBoards<=boardCount);
+    assert.equal(new Set(results.map(m=>[m.player1,m.player2].sort().join("|"))).size,65);
     const ranked=await eloStore.readSharedClubDataState();
     assert.equal(persisted.completedMatches.length,65);
     assert.equal(ranked.eloEvents.length,65);
@@ -177,7 +181,7 @@ test("31-player club night: real scoring functions, 65 results, offline recovery
     for(const r of ranked.eloRatings)assert.equal(r.elo,expected.get(r.player));
     assert.equal(ranked.eloRatings.reduce((sum,r)=>sum+r.elo,0),31*1200);
     assert.equal(stats.lostMatchResponses,1);assert.equal(stats.lostEloResponses,1);
-    console.log("HC-01.7",JSON.stringify({...stats,players:players.length,matches:results.length,slots:slots.length,eloEvents:ranked.eloEvents.length,eloTotal:31*1200}));
+    console.log("HC-01.7",JSON.stringify({...stats,boardCount,players:players.length,matches:results.length,slots:slots.length,eloEvents:ranked.eloEvents.length,eloTotal:31*1200}));
   } finally {process.chdir(cwd);delete globalThis.window;await rm(temp,{recursive:true,force:true});}
 });
-
+}
