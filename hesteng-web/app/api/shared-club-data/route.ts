@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  mergeSharedClubDataState,
   readSharedClubDataState,
-  replaceSharedClubDataState,
+  writeValidatedSharedClubData,
 } from "@/lib/serverSharedClubDataStore";
 
 export const runtime = "nodejs";
@@ -14,9 +13,7 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   const body = await request.json();
-  const state = body?.mode === "replace"
-    ? await replaceSharedClubDataState(body)
-    : await mergeSharedClubDataState(body);
+  const state = await writeValidatedSharedClubData(body, body?.mode === "replace");
 
   return NextResponse.json(state);
 }
