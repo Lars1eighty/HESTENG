@@ -1,4 +1,4 @@
-import { Pool } from "@/context/KlubaftenContext";
+import type { Pool } from "@/context/KlubaftenContext";
 import { normalizeName } from "@/lib/playerIdentity";
 import { getPlayerRegistry } from "@/lib/playerRegistry";
 import { estimateMatchDurationByPlayers, type MatchDurationEstimate } from "@/lib/playerTimingEngine";
