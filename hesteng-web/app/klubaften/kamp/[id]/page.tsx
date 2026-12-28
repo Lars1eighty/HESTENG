@@ -8,6 +8,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import ScoringModule from "@/components/scoring/ScoringModule";
 import { useKlubaften } from "@/context/KlubaftenContext";
 import { getCompletedMatchInClub, type CompletedMatch } from "@/lib/matchStore";
+import { isRankedTournamentCompletion } from "@/lib/eloEligibility";
 import { applyEloForCompletedMatch } from "@/lib/eloRatingEngine";
 import type { ClubMatch } from "@/lib/matchEngine";
 
@@ -69,7 +70,10 @@ export default function KampScoringPage() {
       clubNightId: completedMatch.clubNightId ?? clubNightId ?? undefined,
     };
     setLocalCompletedMatch(scopedCompletedMatch);
-    applyEloForCompletedMatch(scopedCompletedMatch);
+    const fixture = clubNight?.matches.find(item => item.id === scopedCompletedMatch.id);
+    if (isRankedTournamentCompletion(scopedCompletedMatch, fixture, clubNight?.id, clubNight?.clubId ?? currentClubId)) {
+      applyEloForCompletedMatch(scopedCompletedMatch);
+    }
     const finishedMatches = scopedMatches.map((item) => {
       if (item.id !== scopedCompletedMatch.id) return item;
       const loser = completedMatch.winner === item.player1 ? item.player2 : item.player1;
@@ -103,7 +107,7 @@ export default function KampScoringPage() {
     if (shouldReturnToBoard && clubNightId) {
       router.replace(`/klubaften/${clubNightId}/bane`);
     }
-  }, [clubNight?.clubId, clubNightId, currentClubId, router, scopedMatches, setMatches, shouldReturnToBoard, updateClubNight]);
+  }, [clubNight, clubNightId, currentClubId, router, scopedMatches, setMatches, shouldReturnToBoard, updateClubNight]);
 
   if (!isSharedStateReady && !match) {
     return (
