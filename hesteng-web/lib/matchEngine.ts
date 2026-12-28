@@ -5,6 +5,7 @@ import { estimateMatchDurationByPlayers, type MatchDurationEstimate } from "@/li
 
 export type ClubMatch = {
   id: string;
+  eloEligibility?: "tournament-single" | "unrated";
   clubId?: string;
   clubNightId?: string;
   pool: string;
@@ -107,7 +108,7 @@ export function createClubNightMatches(pools: Pool[], boardCount = CLUB_NIGHT_BO
   const accessiblePlayerNames = getAccessiblePlayerNames(clubId); const playerIdsByName = getPlayerIdsByName(clubId); const pendingMatches = createPendingMatches(pools, accessiblePlayerNames, playerIdsByName, bestOfLegs, clubId, repeatThreePlayerPools); const scheduledMatches = schedulePendingMatches(pendingMatches, boardCount, handicapBoards, accessiblePlayerNames);
   return scheduledMatches.map((match) => ({
     id: clubNightId ? `${clubNightId}${stageId ? `-${stageId}` : ""}-match-${match.order}` : `thu${stageId ? `-${stageId}` : ""}-${match.order}`,
-    clubId, clubNightId, pool: match.pool, round: match.round, order: match.order, scheduleSlot: match.scheduleSlot, player1: match.player1, player1Id: match.player1Id, player2: match.player2, player2Id: match.player2Id, board: match.board, boardType: getBoardType(match.board, handicapBoards), requiresAccessibleBoardForMatch: match.requiresAccessibleBoardForMatch, bestOfLegs, scoringMode: "total", estimatedDurationSeconds: match.durationEstimate.estimatedSeconds, timingEstimateSource: match.durationEstimate.source, timingEstimateConfidence: match.durationEstimate.confidence, score1: 0, score2: 0, status: "pending",
+    eloEligibility: "tournament-single", clubId, clubNightId, pool: match.pool, round: match.round, order: match.order, scheduleSlot: match.scheduleSlot, player1: match.player1, player1Id: match.player1Id, player2: match.player2, player2Id: match.player2Id, board: match.board, boardType: getBoardType(match.board, handicapBoards), requiresAccessibleBoardForMatch: match.requiresAccessibleBoardForMatch, bestOfLegs, scoringMode: "total", estimatedDurationSeconds: match.durationEstimate.estimatedSeconds, timingEstimateSource: match.durationEstimate.source, timingEstimateConfidence: match.durationEstimate.confidence, score1: 0, score2: 0, status: "pending",
   }));
 }
 
