@@ -6,16 +6,19 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { AsyncLocalStorage } from "node:async_hooks";
 const root = new URL("../../", import.meta.url);
 
 for (const boardCount of [1, 4, 8, 12, 16]) {
 test(`31-player club night on ${boardCount} boards: 65 results, offline recovery and audited ELO`, async () => {
+  let moduleRoot = "modules";
+  const originalFetch = globalThis.fetch;
   const cwd = process.cwd();
   const temp = await mkdtemp(join(tmpdir(),"hesteng-club-night-"));
   const compiled = new Map();
   async function moduleFile(path) {
     if (compiled.has(path)) return compiled.get(path);
-    const out = join(temp,"modules",path+".mjs");
+    const out = join(temp,moduleRoot,path+".mjs");
     const url = pathToFileURL(out).href;
     compiled.set(path,url);
     const ts = await readFile(new URL(path+".ts",root),"utf8");
@@ -182,6 +185,82 @@ test(`31-player club night on ${boardCount} boards: 65 results, offline recovery
     assert.equal(ranked.eloRatings.reduce((sum,r)=>sum+r.elo,0),31*1200);
     assert.equal(stats.lostMatchResponses,1);assert.equal(stats.lostEloResponses,1);
     console.log("HC-01.7",JSON.stringify({...stats,boardCount,players:players.length,matches:results.length,slots:slots.length,eloEvents:ranked.eloEvents.length,eloTotal:31*1200}));
-  } finally {process.chdir(cwd);delete globalThis.window;await rm(temp,{recursive:true,force:true});}
+    if (boardCount === 4) {
+      // A fresh night with one independent browser storage and module cache per board.
+      const clients = new AsyncLocalStorage();
+      const originalWindow = globalThis.window;
+      const transport = globalThis.fetch;
+      const tablets = [];
+      const gameId = "tablet-night";
+      const games = scheduler.createClubNightMatches(pools,boardCount,gameId,clubId,5,[]);
+      const wave = games.filter(m=>m.scheduleSlot===1);
+      assert.equal(wave.length,boardCount);
+      await nightStore.writeSharedClubNightState({
+        clubNights:[{...night,id:gameId,matches:games}],currentClubNightId:gameId,
+        completedMatches:persisted.completedMatches
+      });
+      Object.defineProperty(globalThis,"window",{configurable:true,get:()=>clients.getStore()?.window ?? originalWindow});
+      globalThis.fetch = async (...args) => {
+        if (clients.getStore()?.offline) throw Error("tablet offline");
+        return transport(...args);
+      };
+      for (const match of wave) {
+        const localStorage = new MemoryStorage();
+        localStorage.setItem("hesteng.sharedClubDataMigrated.v1","true");
+        const tablet = {window:{localStorage,dispatchEvent(){}},offline:false,match};
+        await clients.run(tablet,async()=>{
+          compiled.clear();
+          moduleRoot = "tablet-"+match.board;
+          tablet.store = await import(await moduleFile("lib/matchStore"));
+          tablet.ratings = await import(await moduleFile("lib/eloRatingEngine"));
+          tablet.sync = (await import(await moduleFile("lib/sharedClubDataClient"))).syncSharedClubDataFromServer;
+          await tablet.sync();
+        });
+        tablets.push(tablet);
+      }
+      const eachTablet = fn => Promise.all(tablets.map(t=>clients.run(t,()=>fn(t))));
+      tablets[0].offline = true;
+      await eachTablet(async t=>{
+        const result = play(t.match,t.match.board);
+        t.store.saveCompletedMatch(result);
+        t.ratings.applyEloForCompletedMatch(result);
+        await t.store.flushPendingCompletedMatches();
+        if(t.offline) {
+          await assert.rejects(t.sync(),/tablet offline/);
+          assert.ok(t.store.hasPendingCompletedMatches());
+          assert.equal(t.ratings.getPendingEloEvents().length,1);
+        } else await t.sync();
+      });
+      const ids = new Set(wave.map(m=>m.id));
+      const interim = await eloStore.readSharedClubDataState();
+      assert.equal(interim.eloEvents.filter(e=>ids.has(e.matchId)).length,3);
+      assert.ok(!interim.eloEvents.some(e=>e.matchId===tablets[0].match.id));
+      tablets[0].offline = false;
+      await eachTablet(t=>t.store.flushPendingCompletedMatches());
+      const snapshot = await nightStore.readSharedClubNightState();
+      assert.equal(snapshot.completedMatches.filter(m=>ids.has(m.id)).length,4);
+      await eachTablet(async t=>{
+        t.store.replaceCompletedMatchesFromSharedState(snapshot.completedMatches);
+        await t.sync();
+      });
+      const finalState = await eloStore.readSharedClubDataState();
+      assert.equal(finalState.eloEvents.length,69);
+      for(const m of wave) {
+        const events = finalState.eloEvents.filter(e=>e.matchId===m.id);
+        assert.equal(events.length,1);
+        assert.equal(events[0].winner,snapshot.completedMatches.find(x=>x.id===m.id).winner);
+      }
+      await eachTablet(async t=>{
+        await t.sync();
+        assert.equal(t.store.hasPendingCompletedMatches(),false);
+        assert.equal(t.ratings.getPendingEloEvents().length,0);
+        assert.equal(t.ratings.getEloEvents().length,69);
+        const ratings = t.ratings.getEloRatings(clubId);
+        assert.equal(ratings.length,31);
+        for(const r of finalState.eloRatings) assert.equal(ratings.find(x=>x.player===r.player)?.elo,r.elo);
+      });
+      console.log("Four isolated scoring clients converged after one offline finish");
+    }
+  } finally {globalThis.fetch=originalFetch;process.chdir(cwd);delete globalThis.window;await rm(temp,{recursive:true,force:true});}
 });
 }
