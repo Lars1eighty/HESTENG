@@ -1,4 +1,6 @@
 import { DEMO_CLUB_ID } from "@/data/clubs";
+import { playerEloSeed } from "@/data/playerEloSeed";
+import { DEFAULT_ELO, ELO_K_FACTOR } from "@/lib/eloConstants";
 import type { PlayerEloRating, EloRatingEvent } from "@/lib/eloRatingEngine";
 import type { LiveActiveSnapshot } from "@/lib/liveActiveEngine";
 import type { PlayerAliasMapping } from "@/lib/playerAliasStore";
@@ -129,11 +131,67 @@ export function hasSharedClubData(state: Partial<SharedClubDataState>) {
   );
 }
 
+// Rebuild the rating chain from unique events rather than trusting device snapshots.
+// Existing server history supplies the baseline for imported ratings; otherwise
+// use the existing server rating, the club seed, or the default for new players.
+function mergeEloHistory(server: SharedClubDataState, local: SharedClubDataState) {
+  const events = new Map(server.eloEvents.map((event) => [eventKey(event), event]));
+  for (const event of local.eloEvents) {
+    if (!events.has(eventKey(event))) events.set(eventKey(event), event);
+  }
+  const compareEvents = (a: EloRatingEvent, b: EloRatingEvent) =>
+    a.createdAt.localeCompare(b.createdAt) || eventKey(a).localeCompare(eventKey(b));
+  const ratings = new Map(local.eloRatings.map((rating) => [ratingKey(rating), rating]));
+  for (const rating of server.eloRatings) ratings.set(ratingKey(rating), rating);
+
+  const baseline = new Map<string, number>();
+  for (const event of [...server.eloEvents].sort(compareEvents)) {
+    const clubId = event.clubId ?? DEMO_CLUB_ID;
+    const first = ratingKey({ clubId, player: event.player1, elo: 0, updatedAt: null });
+    const second = ratingKey({ clubId, player: event.player2, elo: 0, updatedAt: null });
+    if (!baseline.has(first)) baseline.set(first, event.player1Before);
+    if (!baseline.has(second)) baseline.set(second, event.player2Before);
+  }
+  const current = new Map<string, number>();
+  const serverRatings = new Map(server.eloRatings.map((rating) => [ratingKey(rating), rating]));
+  const seeds = new Map(playerEloSeed.map((seed) => [
+    ratingKey({ clubId: seed.clubId ?? DEMO_CLUB_ID, player: seed.name, elo: seed.elo, updatedAt: null }),
+    seed.elo,
+  ]));
+  const rebuilt = [...events.values()].sort(compareEvents).map((event) => {
+    const clubId = event.clubId ?? DEMO_CLUB_ID;
+    const first = ratingKey({ clubId, player: event.player1, elo: 0, updatedAt: null });
+    const second = ratingKey({ clubId, player: event.player2, elo: 0, updatedAt: null });
+    const winner = normalizeName(event.winner);
+    if (first === second || (winner !== normalizeName(event.player1) && winner !== normalizeName(event.player2))) {
+      throw new Error("Invalid ELO event: " + event.matchId);
+    }
+    const before = (key: string) => current.get(key) ?? baseline.get(key)
+      ?? serverRatings.get(key)?.elo ?? seeds.get(key) ?? DEFAULT_ELO;
+    const player1Before = before(first);
+    const player2Before = before(second);
+    const player1Delta = Math.round(ELO_K_FACTOR * (
+      (winner === normalizeName(event.player1) ? 1 : 0) - 1 / (1 + 10 ** ((player2Before - player1Before) / 400))
+    ));
+    const player2Delta = -player1Delta;
+    const player1After = player1Before + player1Delta;
+    const player2After = player2Before + player2Delta;
+    for (const [key, player, elo] of [
+      [first, event.player1, player1After],
+      [second, event.player2, player2After],
+    ] as const) {
+      current.set(key, elo);
+      ratings.set(key, { ...ratings.get(key), clubId, player, elo, updatedAt: event.createdAt, source: "match" });
+    }
+    return { ...event, clubId, player1Before, player2Before, player1After, player2After, player1Delta, player2Delta };
+  });
+  return { eloRatings: [...ratings.values()], eloEvents: rebuilt };
+}
+
 export function mergeSharedClubData(serverState: Partial<SharedClubDataState>, localState: Partial<SharedClubDataState>) {
   const server = normalizeSharedClubDataState(serverState);
   const local = normalizeSharedClubDataState(localState);
-  const serverRatingKeys = new Set(server.eloRatings.map(ratingKey));
-  const serverEventKeys = new Set(server.eloEvents.map(eventKey));
+  const elo = mergeEloHistory(server, local);
   const serverSnapshotKeys = new Set(server.liveActiveSnapshots.map(snapshotKey));
   const aliasesByClub: Record<string, PlayerAliasMapping[]> = {};
   const customPlayers: Record<string, PlayerProfile[]> = {};
@@ -157,14 +215,7 @@ export function mergeSharedClubData(serverState: Partial<SharedClubDataState>, l
   });
 
   return normalizeSharedClubDataState({
-    eloRatings: [
-      ...server.eloRatings,
-      ...local.eloRatings.filter((rating) => !serverRatingKeys.has(ratingKey(rating))),
-    ],
-    eloEvents: [
-      ...server.eloEvents,
-      ...local.eloEvents.filter((event) => !serverEventKeys.has(eventKey(event))),
-    ],
+    ...elo,
     liveActiveSnapshots: [
       ...server.liveActiveSnapshots,
       ...local.liveActiveSnapshots.filter((snapshot) => !serverSnapshotKeys.has(snapshotKey(snapshot))),

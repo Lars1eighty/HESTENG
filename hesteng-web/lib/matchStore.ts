@@ -1,6 +1,7 @@
 import { DEMO_CLUB_ID } from "@/data/clubs";
 import { normalizeName } from "@/lib/playerIdentity";
 import { getPlayerRegistry } from "@/lib/playerRegistry";
+import { getCompletedMatchOutbox } from "@/lib/completedMatchOutbox";
 
 export type CompletedPlayerStats = {
   playerId?: string;
@@ -50,22 +51,17 @@ export type CompletedMatch = {
 };
 
 const STORAGE_KEY = "hesteng.completedMatches";
-const SHARED_STATE_API = "/api/club-night-state";
 
 function canUseStorage() {
   return typeof window !== "undefined" && !!window.localStorage;
 }
 
-function syncCompletedMatchToSharedState(match: CompletedMatch) {
-  if (typeof window === "undefined") return;
+export function flushPendingCompletedMatches() {
+  return getCompletedMatchOutbox()?.flush() ?? Promise.resolve();
+}
 
-  void fetch(SHARED_STATE_API, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "completedMatch", completedMatch: match }),
-  }).catch(() => {
-    // Local MatchStore remains the offline fallback if the shared dev store is unavailable.
-  });
+export function hasPendingCompletedMatches() {
+  return (getCompletedMatchOutbox()?.pending().length ?? 0) > 0;
 }
 
 function getCompletedTimestamp(match: CompletedMatch) {
@@ -89,7 +85,7 @@ function attachStablePlayerIds(match: CompletedMatch): CompletedMatch {
   };
 }
 
-export function getCompletedMatches(): CompletedMatch[] {
+function readCachedCompletedMatches(): CompletedMatch[] {
   if (!canUseStorage()) return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -99,6 +95,12 @@ export function getCompletedMatches(): CompletedMatch[] {
   } catch {
     return [];
   }
+}
+
+export function getCompletedMatches(): CompletedMatch[] {
+  const byId = new Map(readCachedCompletedMatches().map(match => [match.id, match]));
+  for (const match of getCompletedMatchOutbox()?.pending() ?? []) byId.set(match.id, match);
+  return [...byId.values()].sort((a, b) => getCompletedTimestamp(b).localeCompare(getCompletedTimestamp(a)));
 }
 
 function withClubId(match: CompletedMatch, clubId: string): CompletedMatch {
@@ -116,18 +118,21 @@ export function getCompletedMatchesForClub(clubId: string): CompletedMatch[] {
 
 export function saveCompletedMatch(match: CompletedMatch): CompletedMatch[] {
   const completedMatch = attachStablePlayerIds(match);
+  const outbox = getCompletedMatchOutbox();
+  outbox?.enqueue(completedMatch);
   const matches = getCompletedMatches().filter((item) => item.id !== completedMatch.id);
   const next = [completedMatch, ...matches];
   if (canUseStorage()) {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   }
-  syncCompletedMatchToSharedState(completedMatch);
+  void flushPendingCompletedMatches();
   return next;
 }
 
-export function replaceCompletedMatchesFromSharedState(matches: CompletedMatch[]) {
+export function replaceCompletedMatchesFromSharedState(matches: CompletedMatch[], confirmPending = true) {
   if (!canUseStorage()) return;
-  const current = getCompletedMatches();
+  const current = readCachedCompletedMatches();
+  const outbox = getCompletedMatchOutbox();
   const byId = new Map<string, CompletedMatch>();
 
   matches.forEach((match) => {
@@ -138,10 +143,12 @@ export function replaceCompletedMatchesFromSharedState(matches: CompletedMatch[]
     }
   });
 
+  for (const match of outbox?.pending() ?? []) byId.set(match.id, match);
   const next = [...byId.values()].sort((a, b) => getCompletedTimestamp(b).localeCompare(getCompletedTimestamp(a)));
   if (JSON.stringify(current) !== JSON.stringify(next)) {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   }
+  if (confirmPending) outbox?.confirm(matches);
 }
 
 export function getCompletedMatch(id: string): CompletedMatch | null {
@@ -169,6 +176,7 @@ export function getCompletedMatchesForClubNightInClub(clubId: string, clubNightI
 
 export function deleteCompletedMatches(matchIds: string[]): CompletedMatch[] {
   const ids = new Set(matchIds);
+  getCompletedMatchOutbox()?.discard(matchIds);
   const next = getCompletedMatches().filter((match) => !ids.has(match.id));
   if (canUseStorage()) {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -187,6 +195,7 @@ export function deleteCompletedMatchesForClubNightInClub(clubId: string, clubNig
 }
 
 export function deleteCompletedMatchesForClub(clubId: string): CompletedMatch[] {
+  getCompletedMatchOutbox()?.discard(getCompletedMatchesForClub(clubId).map(match => match.id));
   const next = getCompletedMatches()
     .map((match) => withClubId(match, match.clubId ?? DEMO_CLUB_ID))
     .filter((match) => match.clubId !== clubId);

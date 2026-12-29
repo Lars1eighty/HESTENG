@@ -1,5 +1,7 @@
 import { promises as fs } from "fs";
 import path from "path";
+import { normalizeName } from "@/lib/playerIdentity";
+import { DEMO_CLUB_ID } from "@/data/clubs";
 import type { ClubNight, KlubaftenSnapshot } from "@/context/KlubaftenContext";
 import type { CompletedMatch } from "@/lib/matchStore";
 import type { ClubMatch } from "@/lib/matchEngine";
@@ -156,6 +158,13 @@ export async function upsertSharedCompletedMatch(match: CompletedMatch): Promise
   return serializeWrite(async () => {
     const current = await readSharedClubNightState();
     const clubNightId = match.clubNightId;
+    const scheduledNight = current.clubNights.find(n => n.id === clubNightId);
+    const scheduled = scheduledNight?.matches.find(m => m.id === match.id);
+    if (scheduled?.eloEligibility === "tournament-single" && (
+      (match.clubId ?? DEMO_CLUB_ID) !== (scheduledNight?.clubId ?? DEMO_CLUB_ID) ||
+      normalizeName(match.player1) !== normalizeName(scheduled.player1) ||
+      normalizeName(match.player2) !== normalizeName(scheduled.player2)
+    )) return current;
     const finishedMatch: ClubMatch = {
       ...(match as unknown as ClubMatch),
       status: "finished",
@@ -170,7 +179,7 @@ export async function upsertSharedCompletedMatch(match: CompletedMatch): Promise
               ...clubNight,
               matches: clubNight.matches.map((storedMatch) =>
                 storedMatch.id === match.id
-                  ? preserveAdvancedMatch(finishedMatch, storedMatch)
+                  ? preserveAdvancedMatch({ ...storedMatch, ...finishedMatch, eloEligibility: storedMatch.eloEligibility }, storedMatch)
                   : storedMatch
               ),
             };

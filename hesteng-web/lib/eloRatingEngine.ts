@@ -3,9 +3,10 @@ import { DEMO_CLUB_ID } from "@/data/clubs";
 import { playerEloSeed, type PlayerEloSeedEntry } from "@/data/playerEloSeed";
 import { getCurrentClubId } from "@/lib/currentClub";
 import { normalizeName } from "@/lib/playerIdentity";
+import { mergeSharedClubData } from "@/lib/sharedClubData";
 
-export const DEFAULT_ELO = 1200;
-export const ELO_K_FACTOR = 24;
+import { DEFAULT_ELO, ELO_K_FACTOR } from "@/lib/eloConstants";
+export { DEFAULT_ELO, ELO_K_FACTOR } from "@/lib/eloConstants";
 
 export type PlayerEloRating = {
   clubId?: string;
@@ -37,6 +38,59 @@ const RATINGS_STORAGE_KEY = "hesteng.eloRatings";
 const EVENTS_STORAGE_KEY = "hesteng.eloEvents";
 const SHARED_CLUB_DATA_API = "/api/shared-club-data";
 
+const PENDING_ELO_KEY = "hesteng.pendingEloEvents.v1";
+const PENDING_ELO_PREFIX = "hesteng.pendingEloEvent.v2:";
+export function eloEventIdentity(event: Pick<EloRatingEvent, "clubId" | "matchId">) {
+  return JSON.stringify([event.clubId ?? DEMO_CLUB_ID, event.matchId]);
+}
+function pendingKey(event: EloRatingEvent) {
+  return PENDING_ELO_PREFIX + encodeURIComponent(eloEventIdentity(event));
+}
+export function getPendingEloEvents(): EloRatingEvent[] {
+  if (!canUseStorage()) return [];
+  const storage = window.localStorage;
+  // Preserve any pending events saved by the first draft implementation.
+  const legacy = readStorageArray<EloRatingEvent>(PENDING_ELO_KEY);
+  for (const event of legacy) {
+    if (!storage.getItem(pendingKey(event))) storage.setItem(pendingKey(event), JSON.stringify(event));
+  }
+  if (legacy.length) storage.removeItem(PENDING_ELO_KEY);
+  const result: EloRatingEvent[] = [];
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (!key?.startsWith(PENDING_ELO_PREFIX)) continue;
+    try {
+      const event = JSON.parse(storage.getItem(key) ?? "null") as EloRatingEvent | null;
+      if (event?.matchId && pendingKey(event) === key) result.push(event);
+    } catch { /* retain unreadable data for recovery */ }
+  }
+  return result;
+}
+function queueEloEvent(event: EloRatingEvent) {
+  if (canUseStorage()) window.localStorage.setItem(pendingKey(event), JSON.stringify(event));
+}
+export function sameEloResult(a: EloRatingEvent, b: EloRatingEvent) {
+  return eloEventIdentity(a) === eloEventIdentity(b) &&
+    a.clubNightId === b.clubNightId &&
+    normalizeName(a.winner) === normalizeName(b.winner) &&
+    normalizeName(a.player1) === normalizeName(b.player1) &&
+    normalizeName(a.player2) === normalizeName(b.player2);
+}
+function discardPendingEloEvents(predicate: (event: EloRatingEvent) => boolean) {
+  if (!canUseStorage()) return;
+  for (const event of getPendingEloEvents()) {
+    if (predicate(event) && window.localStorage.getItem(pendingKey(event)) === JSON.stringify(event))
+      window.localStorage.removeItem(pendingKey(event));
+  }
+}
+function confirmPendingEloEvents(events: EloRatingEvent[]) {
+  const confirmed = new Map(events.map(e => [eloEventIdentity(e), e]));
+  discardPendingEloEvents(event => {
+    const saved = confirmed.get(eloEventIdentity(event));
+    return !!saved && sameEloResult(saved, event);
+  });
+}
+
 function canUseStorage() {
   return typeof window !== "undefined" && !!window.localStorage;
 }
@@ -61,12 +115,13 @@ function writeStorageArray<T>(key: string, value: T[]) {
 function syncEloStateToSharedStore() {
   if (typeof window === "undefined") return;
 
+  const pending = getPendingEloEvents();
   void fetch(SHARED_CLUB_DATA_API, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      eloRatings: readStorageArray<PlayerEloRating>(RATINGS_STORAGE_KEY),
-      eloEvents: getEloEvents(),
+      eloRatings: readStorageArray<PlayerEloRating>(RATINGS_STORAGE_KEY).filter(rating => !pending.some(event => (event.clubId ?? DEMO_CLUB_ID) === (rating.clubId ?? DEMO_CLUB_ID) && [event.player1, event.player2].some(player => normalizeName(player) === normalizeName(rating.player)))),
+      eloEvents: getEloEvents().filter(event => !pending.some(item => eloEventIdentity(item) === eloEventIdentity(event))),
     }),
   }).catch(() => undefined);
 }
@@ -108,6 +163,23 @@ function seedInitialRatings(ratings: PlayerEloRating[], events: EloRatingEvent[]
 }
 
 export function getEloRatings(clubId = getCurrentClubId()): PlayerEloRating[] {
+  // Recover a queued event if the page stopped between queueing and saving the cache.
+  const cachedEvents = readStorageArray<EloRatingEvent>(EVENTS_STORAGE_KEY);
+  const pending = getPendingEloEvents();
+  if (pending.some(event => !cachedEvents.some(saved => eloEventIdentity(saved) === eloEventIdentity(event)))) {
+    const cachedRatings = readStorageArray<PlayerEloRating>(RATINGS_STORAGE_KEY);
+    // A crash can occur after writing ratings but before writing their event.
+    // Restore the before-value for the affected rating if that event is missing.
+    const missing = pending.filter(event => !cachedEvents.some(saved => eloEventIdentity(saved) === eloEventIdentity(event)));
+    const repairedRatings = cachedRatings.map(rating => {
+      const event = missing.find(event => (event.clubId ?? DEMO_CLUB_ID) === (rating.clubId ?? DEMO_CLUB_ID) &&
+        rating.updatedAt === event.createdAt && (normalizeName(rating.player) === normalizeName(event.player1) || normalizeName(rating.player) === normalizeName(event.player2)));
+      return event ? { ...rating, elo: normalizeName(rating.player) === normalizeName(event.player1) ? event.player1Before : event.player2Before } : rating;
+    });
+    const rebuilt = mergeSharedClubData({ eloRatings: repairedRatings, eloEvents: cachedEvents }, { eloEvents: pending });
+    writeStorageArray(RATINGS_STORAGE_KEY, rebuilt.eloRatings);
+    writeStorageArray(EVENTS_STORAGE_KEY, rebuilt.eloEvents);
+  }
   const storedRatings = readStorageArray<PlayerEloRating>(RATINGS_STORAGE_KEY);
   const migratedRatings = storedRatings.map((rating) => ({
     ...rating,
@@ -123,10 +195,9 @@ export function getEloRatings(clubId = getCurrentClubId()): PlayerEloRating[] {
 }
 
 export function getEloEvents(): EloRatingEvent[] {
-  return readStorageArray<EloRatingEvent>(EVENTS_STORAGE_KEY).map((event) => ({
-    ...event,
-    clubId: event.clubId ?? DEMO_CLUB_ID,
-  }));
+  const events = new Map(getPendingEloEvents().map(event => [eloEventIdentity(event), event]));
+  for (const event of readStorageArray<EloRatingEvent>(EVENTS_STORAGE_KEY)) events.set(eloEventIdentity(event), event);
+  return [...events.values()].map(event => ({ ...event, clubId: event.clubId ?? DEMO_CLUB_ID })).sort((a,b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export function getEloStateForSync() {
@@ -140,8 +211,12 @@ export function getEloStateForSync() {
 }
 
 export function replaceEloStateFromSharedState(input: { eloRatings?: PlayerEloRating[]; eloEvents?: EloRatingEvent[] }) {
-  writeStorageArray<PlayerEloRating>(RATINGS_STORAGE_KEY, input.eloRatings ?? []);
-  writeStorageArray<EloRatingEvent>(EVENTS_STORAGE_KEY, input.eloEvents ?? []);
+  const pending = getPendingEloEvents();
+  const next = pending.length ? mergeSharedClubData(input, { eloEvents: pending }) : input;
+  writeStorageArray<PlayerEloRating>(RATINGS_STORAGE_KEY, next.eloRatings ?? []);
+  writeStorageArray<EloRatingEvent>(EVENTS_STORAGE_KEY, next.eloEvents ?? []);
+  // Only actual server results, not provisional recomputation, acknowledge events.
+  confirmPendingEloEvents(input.eloEvents ?? []);
 }
 
 export function getPlayerElo(player: string, clubId = getCurrentClubId()): PlayerEloRating {
@@ -182,7 +257,7 @@ function getMatchPlayers(match: CompletedMatch) {
 export function applyEloForCompletedMatch(match: CompletedMatch): EloRatingEvent {
   const clubId = match.clubId ?? DEMO_CLUB_ID;
   const existingEvent = getEloEvents().find((event) => event.matchId === match.id && (event.clubId ?? DEMO_CLUB_ID) === clubId);
-  if (existingEvent) return existingEvent;
+  if (existingEvent) { getEloRatings(clubId); return existingEvent; }
 
   const { player1, player2, winner, loser } = getMatchPlayers(match);
   const ratings = getEloRatings(clubId);
@@ -217,6 +292,7 @@ export function applyEloForCompletedMatch(match: CompletedMatch): EloRatingEvent
     createdAt,
   };
 
+  queueEloEvent(event);
   const withoutPlayers = allRatings.filter((rating) => (
     (rating.clubId ?? DEMO_CLUB_ID) !== clubId ||
     (!samePlayer(rating.player, player1) && !samePlayer(rating.player, player2))
@@ -243,8 +319,8 @@ export function applyEloForCompletedMatch(match: CompletedMatch): EloRatingEvent
     updatedPlayer1,
     updatedPlayer2,
   ].sort((a, b) => a.player.localeCompare(b.player)));
-  writeStorageArray<EloRatingEvent>(EVENTS_STORAGE_KEY, [event, ...getEloEvents()]);
-  syncEloStateToSharedStore();
+  writeStorageArray<EloRatingEvent>(EVENTS_STORAGE_KEY, [event, ...getEloEvents().filter(item => eloEventIdentity(item) !== eloEventIdentity(event))]);
+  // The polling sync submits queued events only after the completed match is present on the server.
 
   return event;
 }
@@ -310,6 +386,7 @@ export function removeEloEventsForClubNightInClubAndRebuildRatings(clubId: strin
 
 export function removeEloEventsAndRebuildRatings(matchIds: string[], clubId = getCurrentClubId()): EloRatingEvent[] {
   const ids = new Set(matchIds);
+  discardPendingEloEvents(event => (event.clubId ?? DEMO_CLUB_ID) === clubId && ids.has(event.matchId));
   const remainingEvents = getEloEvents()
     .filter((event) => (event.clubId ?? DEMO_CLUB_ID) === clubId)
     .filter((event) => !ids.has(event.matchId))
@@ -370,6 +447,7 @@ export function removeEloEventsAndRebuildRatings(matchIds: string[], clubId = ge
 }
 
 export function resetEloRatingsToSeedForClub(clubId = getCurrentClubId()): PlayerEloRating[] {
+  discardPendingEloEvents(event => (event.clubId ?? DEMO_CLUB_ID) === clubId);
   const ratingsForOtherClubs = readStorageArray<PlayerEloRating>(RATINGS_STORAGE_KEY)
     .map((rating) => ({ ...rating, clubId: rating.clubId ?? DEMO_CLUB_ID }))
     .filter((rating) => (rating.clubId ?? DEMO_CLUB_ID) !== clubId);

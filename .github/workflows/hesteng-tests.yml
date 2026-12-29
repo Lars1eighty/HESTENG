@@ -24,12 +24,22 @@ jobs:
           cache: npm
           cache-dependency-path: hesteng-web/package-lock.json
       - name: Install
-        run: npm install
+        run: npm ci --no-audit
+      - name: Audit locked dependencies
+        run: npm audit --audit-level=high
+      - name: Check mail generation without contacting an SMTP server
+        run: |
+          node <<'NODE'
+          const mailer = require("nodemailer").createTransport({streamTransport:true,buffer:true});
+          mailer.sendMail({from:"club@example.invalid",to:"test@example.invalid",subject:"HESTENG",text:"Test"})
+            .then(({message})=>require("node:assert/strict").match(message.toString(),/Subject: HESTENG/))
+            .catch(error=>{console.error(error);process.exitCode=1});
+          NODE
       - name: Regression tests
         run: npm test
 
   browser-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: hesteng-web
@@ -43,9 +53,9 @@ jobs:
           cache: npm
           cache-dependency-path: hesteng-web/package-lock.json
       - name: Install
-        run: npm install
+        run: npm ci --no-audit
       - name: Install browser
-        run: npx --yes --package=@playwright/test@1.55.0 playwright install --with-deps chromium
+        run: npx --no-install playwright install --with-deps chromium
       - name: Build HESTENG
         run: npx next build
       - name: Start HESTENG
@@ -53,4 +63,4 @@ jobs:
       - name: Wait for HESTENG
         run: npx --yes wait-on@8.0.4 http://127.0.0.1:3000
       - name: Browser smoke test
-        run: npx --yes --package=@playwright/test@1.55.0 playwright test tests/e2e/club-night.smoke.spec.js --reporter=line
+        run: npx --no-install playwright test tests/e2e/club-night.smoke.spec.js --reporter=line
