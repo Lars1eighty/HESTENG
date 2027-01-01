@@ -56,7 +56,7 @@ type PendingClubMatch = {
 type ScheduledClubMatch = PendingClubMatch & { board: number; order: number; scheduleSlot: number };
 
 function getBoardType(board: number, handicapBoards: number[]): "normal" | "handicap" { return handicapBoards.includes(board) ? "handicap" : "normal"; }
-function createRoundRobin(players: string[]): string[][] {
+export function createRoundRobin(players: string[]): string[][] {
   const list = [...players]; if (list.length % 2 !== 0) list.push("__BYE__");
   const rounds: string[][] = []; const roundCount = list.length - 1; const half = list.length / 2;
   for (let round = 0; round < roundCount; round++) { const matches: string[] = []; for (let i = 0; i < half; i++) { const a = list[i]; const b = list[list.length - 1 - i]; if (a !== "__BYE__" && b !== "__BYE__") matches.push(`${a}|||${b}`); } rounds.push(matches); list.splice(1, 0, list.pop()!); }

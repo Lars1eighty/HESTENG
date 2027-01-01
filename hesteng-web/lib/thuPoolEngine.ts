@@ -25,7 +25,7 @@ function getStandardPoolSizes(playerCount: number) {
   );
 }
 
-function getCompactPoolSizes(playerCount: number) {
+export function getCompactPoolSizes(playerCount: number) {
   const fourPlayerPools = playerCount % 3;
   const threePlayerPools = (playerCount - fourPlayerPools * 4) / 3;
 
@@ -57,7 +57,7 @@ function createPoolsFromPlayers(players: string[], sizeProfile: PoolSizeProfile)
   return pools;
 }
 
-function shufflePlayers(players: string[]) {
+export function shufflePlayers<T>(players: T[]) {
   const shuffled = [...players];
 
   for (let index = shuffled.length - 1; index > 0; index -= 1) {

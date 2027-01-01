@@ -94,6 +94,7 @@ export default function KlubaftenPage() {
             <h1 className="text-4xl font-bold">Klubaften</h1>
             <p className="mt-2 text-gray-400">Åbn en aktiv klubaften, start en ny eller find tidligere aftener i arkivet.</p>
           </div>
+          <Link href="/klubaften/jyden/ny" className="rounded-xl border border-orange-400 px-5 py-3 font-semibold text-orange-300">Jyden 2027 · Fase 1</Link>
           <Link href="/klubaften/ny" className="rounded-xl bg-orange-500 px-5 py-3 font-semibold text-black hover:bg-orange-400">
             Start klubaften
           </Link>
@@ -117,7 +118,7 @@ export default function KlubaftenPage() {
                 return (
                   <div key={clubNight.id} className="overflow-hidden rounded-2xl border border-gray-800 bg-gray-900">
                     <Link
-                      href={`/klubaften/${clubNight.id}`}
+                      href={`/klubaften/${clubNight.pools?.[0]?.jyden ? "jyden/" : ""}${clubNight.id}`}
                       onClick={() => setCurrentClubNightId(clubNight.id)}
                       className="block p-6 transition hover:bg-gray-800"
                     >
@@ -138,14 +139,14 @@ export default function KlubaftenPage() {
                     </Link>
                     <div className="flex gap-3 border-t border-gray-800 p-4">
                       <Link
-                        href={`/klubaften/${clubNight.id}`}
+                        href={`/klubaften/${clubNight.pools?.[0]?.jyden ? "jyden/" : ""}${clubNight.id}`}
                         onClick={() => setCurrentClubNightId(clubNight.id)}
                         className="flex-1 rounded-xl border border-gray-700 px-4 py-2 text-center text-sm font-semibold text-gray-200 hover:border-gray-500 hover:bg-gray-800"
                       >
                         Åbn klubaften
                       </Link>
                       <Link
-                        href={`/klubaften/${clubNight.id}?tv=1`}
+                        href={`/klubaften/${clubNight.pools?.[0]?.jyden ? "jyden/" : ""}${clubNight.id}?tv=1`}
                         target="_blank"
                         onClick={() => setCurrentClubNightId(clubNight.id)}
                         className="flex-1 rounded-xl bg-orange-500 px-4 py-2 text-center text-sm font-bold text-black hover:bg-orange-400"
@@ -178,7 +179,7 @@ export default function KlubaftenPage() {
               {archivedClubNights.map((clubNight) => (
                 <Link
                   key={clubNight.id}
-                  href={`/klubaften/${clubNight.id}`}
+                  href={`/klubaften/${clubNight.pools?.[0]?.jyden ? "jyden/" : ""}${clubNight.id}`}
                   onClick={() => setCurrentClubNightId(clubNight.id)}
                   className="rounded-2xl border border-gray-800 bg-gray-900 p-6 transition hover:border-gray-600 hover:bg-gray-800"
                 >
